@@ -111,7 +111,23 @@ def main():
     admin.form("/Admin/Availabilities/Create", {
         "VeterinarianId": vet_id, "Date": date, "StartsAt": "09:00", "EndsAt": "15:00"
     }, from_path=f"/Admin/Availabilities/Create?veterinarianId={vet_id}")
+    # Invalid shifts must be rejected before they can affect the slot calendar.
+    hour_fields = {"ClinicId": clinic, "DayOfWeek": date.strftime("%A")}
+    invalid_hour, _ = admin.form("/Admin/WorkingHours/Create", {
+        **hour_fields, "OpensAt": "10:00", "ClosesAt": "16:00"
+    }, status=200, from_path=f"/Admin/WorkingHours/Create?clinicId={clinic}")
+    assert "çakışıyor" in html.unescape(invalid_hour), "Overlapping clinic shift was not rejected"
+    availability_fields = {"VeterinarianId": vet_id, "Date": date}
+    for starts_at, ends_at, expected in (
+        ("10:00", "11:00", "çakışıyor"),
+        ("08:00", "09:00", "içinde olmalıdır"),
+    ):
+        invalid_slot, _ = admin.form("/Admin/Availabilities/Create", {
+            **availability_fields, "StartsAt": starts_at, "EndsAt": ends_at
+        }, status=200, from_path=f"/Admin/Availabilities/Create?veterinarianId={vet_id}")
+        assert expected in html.unescape(invalid_slot), f"Invalid availability {starts_at}-{ends_at} was not rejected"
     print("PASS Admin giriş ve klinik, hizmet, hekim, müsaitlik oluşturma")
+    print("PASS Klinik çalışma saati çakışması, hekim müsaitlik çakışması ve mesai sınırı")
 
     owner, other = member("owner"), member("other")
     _, pet_link = owner.form("/Pets/Create", {
@@ -126,7 +142,19 @@ def main():
     owner.request(f"/api/member/available-slots?serviceId=0&date={date}", 400)
     owner.request(f"/api/member/available-slots?serviceId={service}&date=invalid", 400)
     owner.request("/api/member/pets/0/vaccinations", 400)
-    assert json.loads(owner.request(query)[0])[0]["startsAt"] == "09:00:00"
+    _, anonymous_admin = Browser().request("/Admin/Dashboard", 302)
+    assert "Login" in anonymous_admin
+    _, member_admin = owner.request("/Admin/Dashboard", 302)
+    assert "AccessDenied" in member_admin
+    slots = json.loads(owner.request(query)[0])
+    expected_starts = [(dt.datetime.combine(date, dt.time(9)) + dt.timedelta(minutes=15 * i)).strftime("%H:%M:%S")
+        for i in range(23)]
+    assert [slot["startsAt"] for slot in slots] == expected_starts
+    assert slots[-1]["endsAt"] == "15:00:00"
+    assert all(slot["veterinarianId"] == vet_id and slot["clinicId"] == clinic
+        and slot["date"] == str(date) for slot in slots)
+    assert json.loads(owner.request(f"/api/member/available-slots?serviceId={service}&date={date + dt.timedelta(days=1)}")[0]) == []
+    print("PASS 15 dakikalık saat aralığı, son randevu sınırı, boş takvim ve Admin rolü")
     page, _ = owner.request("/Appointments/Create")
     assert "/api/member/available-slots?" in page
     print("PASS REST 200/400/401/403 ve Razor bağlantısı")
@@ -148,6 +176,16 @@ def main():
     assert not call(token, "uygun_saatler", {"hizmetId": service, "tarih": str(date)}).get("isError")
     assert not call(token, "asi_takvimi", {"hayvanAdi": f"Pamuk-{TAG}"}).get("isError")
     booking = {"hayvanId": pet, "hekimId": vet_id, "hizmetId": service, "tarih": str(date), "saat": "09:00"}
+    for invalid in (
+        {**booking, "tarih": str(today - dt.timedelta(days=1))},
+        {**booking, "tarih": str(date + dt.timedelta(days=1))},
+        {**booking, "saat": "08:45"},
+        {**booking, "saat": "14:45"},
+        {**booking, "saat": "23:45"},
+    ):
+        assert call(token, "randevu_olustur", invalid).get("isError"), f"Invalid booking accepted: {invalid}"
+    assert json.loads(owner.request(query)[0]) == slots, "Invalid bookings changed available slots"
+    print("PASS Geçmiş tarih, müsait olmayan gün, mesai dışı saat ve gün sonu rezervasyon engelleri")
     result = call(token, "randevu_olustur", booking)
     assert not result.get("isError"), result
     appointment = json.loads(result["content"][0]["text"])["id"]
@@ -172,6 +210,11 @@ def main():
     rejected_id = json.loads(rejected["content"][0]["text"])["id"]
     admin.form(f"/Admin/Appointments/Reject/{rejected_id}", {}, from_path=f"/Admin/Appointments/Details/{rejected_id}")
     assert "Reddedildi" in html.unescape(owner.request(f"/Appointments/Details/{rejected_id}")[0])
+    assert any(row["startsAt"] == "13:00:00" for row in json.loads(owner.request(query)[0])), "Rejected booking did not release the slot"
+    _, protected_pet_redirect = owner.form(f"/Pets/Delete/{pet}", {})
+    assert protected_pet_redirect.endswith(f"/{pet}"), "Pet with appointment history was not protected"
+    owner.request(pet_link)
+    print("PASS Reddedilen randevu saati yeniden açılır, bağlı randevusu olan hayvan silinemez")
     print("PASS MCP 401, üç araç, randevu yazma ve hizmet süresi çakışma kontrolü")
     print("PASS Eşzamanlı rezervasyon, üye randevu güncelleme/silme ve Admin reddi")
 
@@ -184,6 +227,12 @@ def main():
     vet.form(f"/VetAppointments/Approve/{appointment}", {}, from_path=vet_detail)
     vet.form(f"/VetAppointments/Complete/{appointment}", {}, from_path=vet_detail)
     owner.request(f"{query}&excludeAppointmentId={appointment}", 409)
+    _, completed_edit_redirect = owner.request(f"/Appointments/Edit/{appointment}", 302)
+    assert completed_edit_redirect.endswith(f"/{appointment}")
+    _, completed_delete_redirect = owner.form(f"/Appointments/Delete/{appointment}", {})
+    assert completed_delete_redirect.endswith(f"/{appointment}")
+    owner.request(detail)
+    print("PASS Tamamlanan randevu üye tarafından düzenlenemez veya silinemez")
     vet.form(f"/VetAppointments/SaveExaminationNote/{appointment}", {
         "notes": "Smoke muayene notu"}, from_path=vet_detail)
     assert "Smoke muayene notu" in owner.request(detail)[0]
