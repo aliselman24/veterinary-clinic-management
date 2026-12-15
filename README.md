@@ -27,6 +27,9 @@
   <a href="#is-akislari">İş akışları</a> ·
   <a href="#veri-modeli">Veri modeli</a> ·
   <a href="#kurulum">Kurulum</a> ·
+  <a href="#guvenlik">Güvenlik</a> ·
+  <a href="#test">Test</a> ·
+  <a href="#demo">Demo</a> ·
   <a href="#arayuz">Arayüz</a> ·
   <a href="#depo">Depo</a>
 </p>
@@ -46,13 +49,15 @@ BSM 311 Web Programlama dersi kapsamında geliştirilen bu projede yönetici, kl
 | 🧾 Hizmet ve uzmanlık | Kliniğe bağlı hizmetlerin süre ve ücret bilgileri ile uzmanlık kategorilerinin yönetimi | [Hizmet ekranları](Areas/Admin/Views/Services) · [Uzmanlık ekranları](Areas/Admin/Views/Specialties) |
 | 🩺 Hekim ve müsaitlik | Hekim profili ve giriş hesabı oluşturma, uzmanlık ve hizmet eşleştirme, tarih bazlı müsaitlik yönetimi | [Hekim servisi](Services/VeterinarianManagementService.cs) |
 | 🐕 Evcil hayvan kayıtları | Üyeler kendi kayıtlarını listeler, ekler, düzenler ve siler. Bağlı randevu veya aşı kaydı varsa silme engellenir. | [Üye servisi](Services/PetManagementService.cs) |
+| 📅 Randevu yönetimi | Üye talebi, hizmet süresine göre uygun saat, çakışma denetimi, onay/red ve tamamlama | [Randevu servisi](Services/AppointmentService.cs) |
+| 💉 Aşı ve muayene | Yetkili hekim tarafından aşı CRUD ve tamamlanan randevuya muayene notu; üyenin kendi kayıtlarını izlemesi | [Aşı servisi](Services/VaccinationService.cs) |
 | 🔐 Hesap ve roller | Üye kaydı, e-posta doğrulaması, oturum açma ve role göre erişim | [Identity sayfaları](Areas/Identity/Pages/Account) |
 
 | Rol | Uygulamadaki erişim |
 | --- | --- |
-| `Admin` | Yönetim paneli ve klinik, hizmet, uzmanlık, hekim, müsaitlik modülleri |
-| `Veteriner` | Yönetici tarafından oluşturulan hekim profiline bağlı giriş hesabı |
-| `Üye` | Kendi evcil hayvan kayıtları ve bu kayıtların aşı/randevu sayaçları |
+| `Admin` | Yönetim paneli; klinik, çalışma saati, hizmet, uzmanlık, hekim, müsaitlik ve randevu yönetimi |
+| `Veteriner` | Kendi randevularını görüntüleme, onaylama, reddetme, tamamlama; yetkili olduğu hayvanların aşı kayıtları ve muayene notları |
+| `Üye` | Kendi evcil hayvanları, randevuları, aşı takvimi, üye REST API uçları ve MCP erişimi |
 
 Üye randevu talebi oluşturabilir ve bekleyen randevularını düzenleyebilir veya silebilir. Admin ve ilgili hekim onay/red işlemlerini yapabilir. Hekim tamamlanan randevuya muayene notu ekleyebilir ve yetkili olduğu hayvanların aşı kayıtlarını yönetebilir.
 
@@ -261,7 +266,7 @@ dotnet run --launch-profile https
 | `GET /api/member/available-slots?serviceId=1&date=2026-12-11&veterinarianId=1` | Hizmet, tarih ve isteğe bağlı hekim filtreleriyle uygun saatleri döndürür. Randevu formu bu ucu çağırır. |
 | `GET /api/member/pets/1/vaccinations` | Üyenin kendi evcil hayvanının aşı DTO listesini döndürür. |
 
-İstekler üye oturumuyla yapılır. Başarılı liste `200`, geçersiz parametre `400`, anonim istek `401`, yanlış rol `403` ve erişilemeyen kayıt `404` döndürür. Örnek uygun saat yanıtı:
+İstekler üye oturumuyla yapılır. Başarılı liste `200`, geçersiz parametre `400`, anonim istek `401`, yanlış rol `403` ve erişilemeyen kayıt `404` döndürür. Düzenleme sırasında `excludeAppointmentId` ile seçilen randevu bekleme durumunda değilse `409` döner. Örnekteki kimlikler ve tarih temsilidir; gerçek sorguda mevcut hizmeti ve gelecekte müsaitlik tanımlanmış bir günü kullanın. Örnek uygun saat yanıtı:
 
 ```json
 [
@@ -289,6 +294,21 @@ dotnet run --launch-profile https
 
 ![MCP Inspector CLI ile gerçek asi_takvimi çağrısının kayıtlı çıktısı](docs/evidence/mcp-inspector-cli.png)
 
+<a name="guvenlik"></a>
+
+## Güvenlik
+
+| Kontrol | Uygulama |
+| --- | --- |
+| Kimlik doğrulama | ASP.NET Core Identity, benzersiz e-posta, onaylı hesap zorunluluğu ve parola hash'leme; [Program.cs](Program.cs) |
+| Rol ve kayıt sahipliği | Admin, Veteriner ve Üye rolleri sunucuda denetlenir. Üye yalnızca kendi hayvanlarına erişebilir; hekim randevu ve sağlık kayıtlarında yetkisiyle sınırlıdır. |
+| CSRF | MVC değişiklik formlarında ve MCP token oluşturma isteğinde antiforgery doğrulaması uygulanır. |
+| REST | Üye rolü zorunludur, parametreler doğrulanır, erişilemeyen kayıtlar 404 ile gizlenir ve yanıtlar önbelleğe alınmaz. [API controller](Controllers/MemberApiController.cs) |
+| MCP | Ayrı bearer authentication şeması, Üye rolü ve 20 dakikalık token süresi uygulanır; cookie tek başına MCP erişimi sağlamaz. [Token controller](Controllers/IntegrationController.cs) |
+| Yerel veriler | Demo Admin yalnız Development ortamında yapılandırılır; parola User Secrets veya ortam değişkenlerinden alınır. SQLite dosyaları ve yan dosyaları Git dışında tutulur. [Seeder](Data/DevelopmentAdminSeeder.cs) · [.gitignore](.gitignore) |
+
+Development ortamında e-posta doğrulama bağlantısı demo amacıyla gösterilir; bu, üretim e-posta teslimatının doğrulandığı anlamına gelmez. Gerçek parola, token ve kişisel kayıtları ekran görüntülerine veya depoya eklemeyin.
+
 ## Test
 
 [Uçtan uca test](docs/smoke.py), ayrılmış bir SQLite veritabanında test kayıtları oluşturur. Windows PowerShell’de boş bir veritabanına bağlantıyı ve demo Admin ortam değişkenlerini ayarla, migration’ları uygula ve uygulamayı Development modunda başlat. Aynı demo Admin değişkenleriyle `python docs/smoke.py http://127.0.0.1:5294` komutunu çalıştır.
@@ -296,6 +316,42 @@ dotnet run --launch-profile https
 [GitHub Actions: Build and smoke tests](https://github.com/aliselman24/veterinary-clinic-management/actions/workflows/smoke.yml) her main push ve pull request için Release derlemesi, geçici SQLite migration'ları ve uçtan uca testleri çalıştırır. CI yalnızca yerel test hesabı ve çalışma zamanında üretilen parola kullanır; gerçek veritabanını veya kişisel kimlik bilgilerini kullanmaz. Son çalışma sonucu Actions ekranından doğrulanır.
 
 10 Aralık 2026 doğrulamasında üç migration boş bir SQLite veritabanına uygulandı. Windows x64 bağımsız .NET 10.0.16 yayınıyla üç rol, altı temel varlıkta CRUD, süre çakışması, eşzamanlı rezervasyon, onay/red, muayene notu, kayıt sahipliği, REST durum kodları ve üç MCP aracı test edildi. Edge’de randevu formu 360, 390, 768 ve 1280 px genişliklerde kontrol edildi.
+
+### 14 Aralık 2026 doğrulama özeti
+
+[GitHub Actions #2](https://github.com/aliselman24/veterinary-clinic-management/actions/runs/49325709054) · [Test edilen commit](https://github.com/aliselman24/veterinary-clinic-management/commit/bef8ed23b23d29d77b71f966f2f2f68397164355)
+
+| Kontrol | Sonuç |
+| --- | --- |
+| Release build | Başarılı; 0 uyarı, 0 hata |
+| Boş SQLite veritabanı | 3 migration başarılı |
+| Admin giriş ve temel kayıt oluşturma | PASS |
+| Klinik çalışma saati / hekim müsaitliği çakışması ve mesai sınırı | PASS |
+| 15 dakikalık slot adımı, son saat, boş takvim ve Admin rolü | PASS |
+| REST durum kodları ve Razor entegrasyonu | PASS |
+| MCP bearer, geçersiz token, rol ve CSRF | PASS |
+| Geçmiş tarih, müsait olmayan gün, mesai dışı saat ve gün sonu | PASS |
+| Reddedilen saat yeniden açılır, bağlı randevusu olan hayvan korunur | PASS |
+| Üç MCP aracı, randevu oluşturma ve süre çakışması | PASS |
+| Eşzamanlı rezervasyon, randevu düzenleme/silme ve Admin reddi | PASS |
+| Tamamlanan randevunun üye tarafından değiştirilememesi | PASS |
+| Hekim onayı, tamamlama, muayene notu ve aşı CRUD | PASS |
+| İkinci üye için MVC, REST ve MCP sahiplik denetimi | PASS |
+| Evcil hayvan CRUD | PASS |
+| Klinik, hizmet ve hekim CRUD | PASS |
+
+Sonuç: 14/14 smoke test grubu başarıyla tamamlandı. Bir grup birden fazla doğrulama içerir; bu sayı tüm olası senaryoların kapsandığı anlamına gelmez. Yeni commitlerin durumu [Actions](https://github.com/aliselman24/veterinary-clinic-management/actions) üzerinden takip edilir.
+
+<a name="demo"></a>
+
+## Sunum / demo sırası
+
+1. Admin ile giriş yap; klinik, çalışma saatleri, hizmet, uzmanlık ve hekim tanımla. Gelecek bir gün için çalışma saatlerine uygun hekim müsaitliği ekle.
+2. Ayrı bir tarayıcı oturumunda üye hesabını oluştur ve doğrula; evcil hayvan ekle. Randevu formundan hizmet ve hekim seç, API'den dönen uygun bir saate talep oluştur.
+3. Aynı hekim ve çakışan saatin yeniden rezerve edilemediğini göster. Hekim hesabıyla randevuyu onayla, tamamla ve muayene notu gir; bir aşı kaydı oluştur.
+4. Üye hesabına dön; randevu durumunu, notu ve aşı takvimini kontrol et. İkinci üyenin başka bir üyeye ait kayda erişemediğini doğrula.
+5. MCP Erişimi ekranından token al; Inspector ile üç aracı dene. Yeni rezervasyon için boş bir saat seç. Tokenı paylaşma.
+6. GitHub Actions ekranından güncel derleme ve smoke test sonucunu, README üzerinden mimari, ER şeması ve kayıtlı ekran görüntülerini göster.
 
 <a name="arayuz"></a>
 
