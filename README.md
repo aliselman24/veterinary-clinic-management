@@ -4,7 +4,7 @@
 
 <h1 align="center">Veteriner Kliniği Yönetim Sistemi</h1>
 
-**Öğrenci** · Ali Selman Erkan · Öğrenci numarası ve ders grubu teyit bekliyor
+**Öğrenci** · Ali Selman Erkan
 
 **Ders** · BSM 311 Web Programlama
 
